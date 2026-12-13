@@ -97,7 +97,11 @@ struct App {
 
 impl App {
     fn active(&self) -> bool {
-        self.scans > 0 || self.finished < self.rows.len()
+        self.scans > 0
+            || self
+                .rows
+                .iter()
+                .any(|row| matches!(row.status, Status::Running(_)))
     }
 
     fn submit(&mut self, paths: Vec<PathBuf>, options: Options) {
@@ -111,7 +115,17 @@ impl App {
 
     fn stop(&mut self) {
         self.queue.cancel();
+        self.queue.clear();
+        self.rows.clear();
+        self.finished = 0;
+        self.scans = 0;
         self.stopping = true;
+    }
+
+    fn compress(&mut self, id: usize) {
+        if !self.stopping {
+            self.queue.compress(id);
+        }
     }
 
     fn add(&mut self, paths: Vec<PathBuf>) {
@@ -119,8 +133,13 @@ impl App {
             paths,
             Options {
                 video_profile: self.settings.video_profile,
-                video_encoder: self.settings.video_encoder,
-                image_mode: self.settings.image_mode,
+                // The GUI exposes only CPU and GPU; pin any vendor encoder to auto.
+                video_encoder: if self.settings.video_encoder == VideoEncoder::Cpu {
+                    VideoEncoder::Cpu
+                } else {
+                    VideoEncoder::Gpu
+                },
+                image_mode: ImageMode::Lossy,
                 crf: self.settings.crf,
                 ..Options::default()
             },
@@ -132,9 +151,12 @@ impl App {
             let Ok(event) = self.queue.events.try_recv() else {
                 return;
             };
+            if self.stopping {
+                // Stop clears the list; ignore straggler events from cancelled jobs.
+                continue;
+            }
             match event {
                 Event::Queued(job) => {
-                    debug_assert_eq!(job.id, self.rows.len());
                     self.rows.push(Row {
                         job,
                         details: Details::default(),
@@ -142,24 +164,38 @@ impl App {
                         alternate_used: false,
                     });
                 }
-                Event::Started(id) => self.rows[id].status = Status::Running(0.0),
-                Event::Update(id, Update::Progress(value)) => {
-                    self.rows[id].status = Status::Running(value)
+                Event::Started(id) => {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        row.status = Status::Running(0.0);
+                    }
                 }
-                Event::Update(id, Update::Details(details)) => self.rows[id].details = details,
+                Event::Update(id, Update::Progress(value)) => {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        row.status = Status::Running(value);
+                    }
+                }
+                Event::Update(id, Update::Details(details)) => {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        row.details = details;
+                    }
+                }
                 Event::Finished(id, result) => {
-                    self.finished += 1;
-                    self.rows[id].status = match result {
-                        Ok(bytes) => Status::Done(bytes),
-                        Err(error) => Status::Error(error),
-                    };
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        self.finished += 1;
+                        row.status = match result {
+                            Ok(bytes) => Status::Done(bytes),
+                            Err(error) => Status::Error(error),
+                        };
+                    }
                 }
                 Event::Cancelled(id) => {
-                    self.finished += 1;
-                    self.rows[id].status = Status::Cancelled;
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        self.finished += 1;
+                        row.status = Status::Cancelled;
+                    }
                 }
                 Event::ScanProblem(message) => self.notice = message,
-                Event::ScanDone => self.scans -= 1,
+                Event::ScanDone => self.scans = self.scans.saturating_sub(1),
             }
         }
         ctx.request_repaint();
@@ -175,7 +211,6 @@ impl App {
         let before = (
             self.settings.video_profile,
             self.settings.video_encoder,
-            self.settings.image_mode,
             self.settings.crf,
         );
         ui.horizontal(|ui| {
@@ -197,7 +232,7 @@ impl App {
                 .width(96.0)
                 .selected_text(self.settings.video_encoder.label())
                 .show_ui(ui, |ui| {
-                    for &encoder in VideoEncoder::value_variants() {
+                    for encoder in [VideoEncoder::Cpu, VideoEncoder::Gpu] {
                         ui.selectable_value(
                             &mut self.settings.video_encoder,
                             encoder,
@@ -205,18 +240,10 @@ impl App {
                         );
                     }
                 });
-            ui.label("Photo");
-            ComboBox::from_id_salt("image_mode")
-                .width(72.0)
-                .selected_text(self.settings.image_mode.label())
-                .show_ui(ui, |ui| {
-                    for &mode in ImageMode::value_variants() {
-                        ui.selectable_value(&mut self.settings.image_mode, mode, mode.label());
-                    }
-                });
-            ui.label("CRF");
-            ui.add(egui::DragValue::new(&mut self.settings.crf).range(0..=51))
-                .on_hover_text("Video quality for CPU and GPU: higher = smaller file, lower = better quality");
+            ui.label("Quality");
+            ui.add(egui::DragValue::new(&mut self.settings.crf).range(0.0..=51.0))
+                .on_hover_text("Higher = smaller file, lower = better quality");
+            ui.small_button("?").on_hover_ui(|ui| crf_help(ui));
             if ui
                 .add_enabled(!self.stopping, egui::Button::new("Add Media"))
                 .clicked()
@@ -229,7 +256,25 @@ impl App {
                     self.add(files);
                 }
             }
-            if self.active()
+            let waiting: Vec<usize> = self
+                .rows
+                .iter()
+                .filter_map(|row| matches!(row.status, Status::Waiting).then_some(row.job.id))
+                .collect();
+            if !self.stopping
+                && !waiting.is_empty()
+                && ui
+                    .add_enabled(true, egui::Button::new("Compress All"))
+                    .clicked()
+            {
+                for id in waiting {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                        row.status = Status::Running(0.0);
+                    }
+                    self.compress(id);
+                }
+            }
+            if (!self.rows.is_empty() || self.scans > 0)
                 && ui
                     .add_enabled(!self.stopping, egui::Button::new("Stop"))
                     .clicked()
@@ -250,7 +295,6 @@ impl App {
         if before != (
             self.settings.video_profile,
             self.settings.video_encoder,
-            self.settings.image_mode,
             self.settings.crf,
         ) {
             self.save();
@@ -338,8 +382,7 @@ impl eframe::App for App {
         egui::Panel::top("controls").show_inside(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("footer").show_inside(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.weak(format!("v{VERSION} · Muromtsev Nikita"));
-                ui.hyperlink_to("nikmedoed.com", "https://nikmedoed.com/");
+                ui.weak(format!("v{VERSION}"));
                 #[cfg(windows)]
                 if let Some(tag) = &self.available_update {
                     ui.hyperlink_to(format!("Update {tag}"), crate::updates::RELEASES);
@@ -380,6 +423,38 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+fn crf_help(ui: &mut Ui) {
+    ui.label("Quality (CRF) — higher = smaller file:");
+    ui.add_space(6.0);
+    egui::Grid::new("crf_quality_table")
+        .striped(true)
+        .num_columns(2)
+        .spacing([28.0, 6.0])
+        .show(ui, |ui| {
+            ui.strong("Value");
+            ui.strong("Quality");
+            ui.end_row();
+            for (crf, note) in [
+                ("18", "Visually lossless, very large files"),
+                ("23", "x264 default, good balance"),
+                ("26", "Light compression, smaller files"),
+                ("31", "App default, strong compression"),
+                ("34", "Small files, some softness"),
+                ("38", "Small files, visible artifacts"),
+                ("42", "Maximum compression"),
+            ] {
+                ui.monospace(crf);
+                ui.label(note);
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    ui.weak(
+        "GPU mapping: NVENC/AMF cq ≈ CRF + 8, QSV/VA-API + 6, VideoToolbox q:v = 72 − CRF.",
+    );
+    ui.weak("Lower CRF = better quality, larger file. Use the 5 MB profile for a hard size target.");
 }
 
 fn progress(ui: &mut Ui, width: f32, fraction: f32, caption: Option<&str>) {

@@ -3,7 +3,7 @@ use easy_media_compress::{cli::mb, media::Kind};
 use eframe::egui::{self, RichText, Sense, Ui};
 use std::path::PathBuf;
 
-const HEADINGS: [&str; 10] = [
+const HEADINGS: [&str; 11] = [
     "Kind",
     "File",
     "Codec",
@@ -14,8 +14,11 @@ const HEADINGS: [&str; 10] = [
     "Mode",
     "Alt",
     "Progress",
+    "Run",
 ];
-const WIDTHS: [f32; 10] = [48.0, 160.0, 50.0, 67.0, 80.0, 63.0, 66.0, 67.0, 33.0, 120.0];
+const WIDTHS: [f32; 11] = [
+    48.0, 150.0, 50.0, 60.0, 70.0, 60.0, 62.0, 62.0, 33.0, 108.0, 72.0,
+];
 const ROW_HEIGHT: f32 = 24.0;
 
 fn cell(ui: &mut Ui, width: f32, label: impl Into<egui::WidgetText>, left: bool) -> egui::Response {
@@ -39,7 +42,7 @@ fn cell(ui: &mut Ui, width: f32, label: impl Into<egui::WidgetText>, left: bool)
 }
 
 impl Row {
-    fn draw(&mut self, ui: &mut Ui, widths: [f32; 10], allow_retry: bool) -> (bool, bool) {
+    fn draw(&mut self, ui: &mut Ui, widths: [f32; 11], allow_retry: bool) -> (bool, bool, bool) {
         let color = match (&self.status, ui.visuals().dark_mode) {
             (Status::Waiting | Status::Cancelled, _) => ui.visuals().extreme_bg_color,
             (Status::Running(_), false) => egui::Color32::from_rgb(255, 229, 180),
@@ -51,6 +54,7 @@ impl Row {
         };
         let mut open = false;
         let mut alternate = false;
+        let mut compress = false;
         let (value, result) = match &self.status {
             Status::Waiting => (0.0, String::new()),
             Status::Running(value) => (*value, String::new()),
@@ -129,8 +133,42 @@ impl Row {
                     Some(&format!("{:.0}%", value * 100.0)),
                 );
             }
+            let enabled = allow_retry && matches!(self.status, Status::Waiting);
+            let (run_rect, _) = ui.allocate_exact_size(
+                egui::vec2(widths[10], ROW_HEIGHT),
+                Sense::hover(),
+            );
+            let run_response = ui.put(
+                run_rect.shrink(2.0),
+                egui::Button::new(
+                    RichText::new("Compress")
+                        .strong()
+                        .color(if enabled {
+                            egui::Color32::WHITE
+                        } else {
+                            ui.visuals().text_color()
+                        }),
+                )
+                .fill(if enabled {
+                    egui::Color32::from_rgb(46, 125, 245)
+                } else {
+                    ui.visuals().extreme_bg_color
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if enabled {
+                        egui::Color32::from_rgb(30, 90, 200)
+                    } else {
+                        egui::Color32::GRAY
+                    },
+                ))
+                .min_size(run_rect.shrink(2.0).size()),
+            );
+            if enabled && run_response.clicked() {
+                compress = true;
+            }
         });
-        (open, alternate)
+        (open, alternate, compress)
     }
 }
 
@@ -143,6 +181,7 @@ impl App {
         let width: f32 = widths.iter().sum();
         let mut alternate = None;
         let mut open_folder = None;
+        let mut run_id = None;
         egui::ScrollArea::horizontal()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -169,7 +208,7 @@ impl App {
                     .show_rows(ui, ROW_HEIGHT, self.rows.len(), |ui, range| {
                         for row in &mut self.rows[range] {
                             ui.push_id(row.job.id, |ui| {
-                                let (open, retry) = row.draw(ui, widths, !self.stopping);
+                                let (open, retry, run) = row.draw(ui, widths, !self.stopping);
                                 if open {
                                     open_folder = row.job.input.parent().map(PathBuf::from);
                                 }
@@ -178,6 +217,9 @@ impl App {
                                         vec![row.job.input.clone()],
                                         row.job.options.alternate(row.job.kind),
                                     ));
+                                }
+                                if run {
+                                    run_id = Some(row.job.id);
                                 }
                             });
                         }
@@ -201,6 +243,12 @@ impl App {
         }
         if let Some((paths, options)) = alternate {
             self.submit(paths, options);
+        }
+        if let Some(id) = run_id {
+            if let Some(row) = self.rows.iter_mut().find(|row| row.job.id == id) {
+                row.status = Status::Running(0.0);
+            }
+            self.compress(id);
         }
     }
 }

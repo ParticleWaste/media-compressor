@@ -145,7 +145,7 @@ impl Default for Options {
             video_encoder: VideoEncoder::Cpu,
             image_mode: ImageMode::Lossy,
             image_format: ImageFormat::Jpg,
-            crf: 30,
+            crf: 31,
             preset: "slow".into(),
             only: None,
         }

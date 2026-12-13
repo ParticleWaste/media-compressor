@@ -1,4 +1,4 @@
-use crate::media::{ImageMode, VideoEncoder, VideoProfile};
+use crate::media::{VideoEncoder, VideoProfile};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -7,7 +7,6 @@ use std::{fs, path::PathBuf};
 pub struct Settings {
     pub video_profile: VideoProfile,
     pub video_encoder: VideoEncoder,
-    pub image_mode: ImageMode,
     /// Quality for both CPU (x264 CRF) and hardware encoders.
     pub crf: u8,
     pub window_size: Option<[f32; 2]>,
@@ -18,8 +17,7 @@ impl Default for Settings {
         Self {
             video_profile: VideoProfile::Crf,
             video_encoder: VideoEncoder::Cpu,
-            image_mode: ImageMode::Lossy,
-            crf: 30,
+            crf: 31,
             window_size: None,
         }
     }
@@ -76,11 +74,15 @@ impl Settings {
                         VideoProfile::Crf
                     }
                 });
-            let video_encoder =
+            let video_encoder: VideoEncoder =
                 serde_json::from_value(value["video_encoder"].clone()).unwrap_or_default();
-            let image_mode =
-                serde_json::from_value(value["image_mode"].clone()).unwrap_or_default();
-            let crf = serde_json::from_value(value["crf"].clone()).unwrap_or(30);
+            // The GUI exposes only CPU and GPU; normalize legacy vendor entries.
+            let video_encoder = if video_encoder == VideoEncoder::Cpu {
+                VideoEncoder::Cpu
+            } else {
+                VideoEncoder::Gpu
+            };
+            let crf = serde_json::from_value(value["crf"].clone()).unwrap_or(31);
             let window_size = serde_json::from_value(value["window_size"].clone())
                 .ok()
                 .or_else(|| {
@@ -95,7 +97,6 @@ impl Settings {
             return Self {
                 video_profile,
                 video_encoder,
-                image_mode,
                 crf,
                 window_size,
             };

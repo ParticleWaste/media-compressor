@@ -19,7 +19,7 @@ use std::{
 struct Mixed {
     #[arg(required = true, value_name = "FILE_OR_FOLDER")]
     inputs: Vec<PathBuf>,
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u8).range(0..=51))]
+    #[arg(long, default_value_t = 31, value_parser = clap::value_parser!(u8).range(0..=51))]
     crf: u8,
     #[arg(long, default_value = "slow")]
     preset: String,
@@ -143,7 +143,7 @@ pub fn run(args: Vec<OsString>) -> u8 {
         }
     };
     let only = options.only;
-    let queue = Queue::new(|| {});
+    let queue = Queue::new_auto(|| {});
     queue.submit(inputs, options);
     let mut jobs = HashMap::new();
     let mut done_scanning = false;
