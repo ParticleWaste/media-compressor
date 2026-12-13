@@ -1,0 +1,14 @@
+/target/
+/dist/
+/.tools/
+/release-assets/
+/build/
+/.venv/
+/.idea/
+/.vscode/
+/.code-review-graph/
+__pycache__/
+*.spec
+*.log
+.DS_Store
+Thumbs.db
