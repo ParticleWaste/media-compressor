@@ -110,12 +110,10 @@ pub fn folder_to_webp(
     let done_bytes = Arc::new(AtomicU64::new(0));
     let next = Arc::new(AtomicUsize::new(0));
     let workers = if workers == 0 {
-        let cores = std::thread::available_parallelism()
+        std::thread::available_parallelism()
             .map(|n| n.get())
-            .unwrap_or(4);
-        // Each worker encodes WebP multi-threaded now, so fewer workers keep
-        // the machine busy without oversubscribing.
-        (cores / 2).clamp(1, 16)
+            .unwrap_or(4)
+            .min(64)
     } else {
         workers
     };

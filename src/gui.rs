@@ -138,8 +138,8 @@ impl App {
         }
         self.notice.clear();
         let output = easy_media_compress::copy::next_output_folder(&root);
-        self.queue
-            .copy_folders(vec![(root, output)], self.settings.workers);
+        // Worker count is automatic (0 = scale to the CPU).
+        self.queue.copy_folders(vec![(root, output)], 0);
     }
 
     fn stop(&mut self) {
@@ -486,20 +486,6 @@ impl eframe::App for App {
                         }
                     }
                 }
-                let before = self.settings.workers;
-                ui.label("Threads");
-                ui.add(
-                    egui::DragValue::new(&mut self.settings.workers)
-                        .range(0..=128)
-                        .speed(1),
-                )
-                .on_hover_text(
-                    "Workers for the WebP copy. Each worker now encodes WebP multi-threaded, so 0 (auto, ≈ half the cores) is usually enough; raising it past the core count mostly wastes memory.",
-                );
-                if self.settings.workers != before {
-                    self.save();
-                }
-                ui.separator();
                 ui.weak(format!("v{VERSION}"));
                 #[cfg(windows)]
                 if let Some(tag) = &self.available_update {
