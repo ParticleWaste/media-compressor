@@ -73,6 +73,8 @@ pub(super) fn encode(
                 "webp:method=6",
                 "-define",
                 "webp:lossless=false",
+                "-define",
+                "webp:thread-level=1",
             ]);
         }
         ImageFormat::Png => {

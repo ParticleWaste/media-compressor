@@ -490,11 +490,11 @@ impl eframe::App for App {
                 ui.label("Threads");
                 ui.add(
                     egui::DragValue::new(&mut self.settings.workers)
-                        .range(0..=32)
+                        .range(0..=128)
                         .speed(1),
                 )
                 .on_hover_text(
-                    "Workers for the WebP copy: 0 = all CPU cores (max 16). Raise it to keep a large folder busy.",
+                    "Workers for the WebP copy. Each worker now encodes WebP multi-threaded, so 0 (auto, ≈ half the cores) is usually enough; raising it past the core count mostly wastes memory.",
                 );
                 if self.settings.workers != before {
                     self.save();
