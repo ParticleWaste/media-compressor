@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod copy;
 pub mod jobs;
 pub mod media;
 mod process;

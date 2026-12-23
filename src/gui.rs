@@ -41,6 +41,7 @@ pub fn run(inputs: Vec<PathBuf>, #[cfg(windows)] inbox: crate::inbox::Inbox) -> 
                 settings,
                 queue: Queue::new(move || wake.request_repaint()),
                 rows: Vec::new(),
+                copies: Vec::new(),
                 finished: 0,
                 scans: 0,
                 notice: String::new(),
@@ -77,10 +78,24 @@ struct Row {
     alternate_used: bool,
 }
 
+struct CopyRow {
+    id: usize,
+    input: PathBuf,
+    output: PathBuf,
+    status: CopyStatus,
+}
+
+enum CopyStatus {
+    Running(f32, String),
+    Done,
+    Error(String),
+}
+
 struct App {
     settings: Settings,
     queue: Queue,
     rows: Vec<Row>,
+    copies: Vec<CopyRow>,
     finished: usize,
     scans: usize,
     notice: String,
@@ -102,6 +117,10 @@ impl App {
                 .rows
                 .iter()
                 .any(|row| matches!(row.status, Status::Running(_)))
+            || self
+                .copies
+                .iter()
+                .any(|copy| matches!(copy.status, CopyStatus::Running(_, _)))
     }
 
     fn submit(&mut self, paths: Vec<PathBuf>, options: Options) {
@@ -113,10 +132,21 @@ impl App {
         self.scans += 1;
     }
 
+    fn submit_copy(&mut self, root: PathBuf) {
+        if self.stopping {
+            return;
+        }
+        self.notice.clear();
+        let output = easy_media_compress::copy::next_output_folder(&root);
+        self.queue
+            .copy_folders(vec![(root, output)], self.settings.workers);
+    }
+
     fn stop(&mut self) {
         self.queue.cancel();
         self.queue.clear();
         self.rows.clear();
+        self.copies.clear();
         self.finished = 0;
         self.scans = 0;
         self.stopping = true;
@@ -196,6 +226,30 @@ impl App {
                 }
                 Event::ScanProblem(message) => self.notice = message,
                 Event::ScanDone => self.scans = self.scans.saturating_sub(1),
+                Event::CopyQueued { id, input, output } => {
+                    self.copies.push(CopyRow {
+                        id,
+                        input,
+                        output,
+                        status: CopyStatus::Running(0.0, String::new()),
+                    });
+                }
+                Event::CopyProgress { id, fraction, current } => {
+                    if let Some(copy) = self.copies.iter_mut().find(|copy| copy.id == id) {
+                        copy.status = CopyStatus::Running(fraction, current.display().to_string());
+                    }
+                }
+                Event::CopyFinished { id, result } => {
+                    if let Some(copy) = self.copies.iter_mut().find(|copy| copy.id == id) {
+                        match result {
+                            Ok(message) => {
+                                copy.status = CopyStatus::Done;
+                                self.notice = format!("{} — {message}", copy.output.display());
+                            }
+                            Err(error) => copy.status = CopyStatus::Error(error),
+                        }
+                    }
+                }
             }
         }
         ctx.request_repaint();
@@ -300,6 +354,43 @@ impl App {
             self.save();
         }
     }
+
+    fn copy_panel(&mut self, ui: &mut Ui) {
+        for copy in &self.copies {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(
+                        copy.input.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    )
+                    .strong(),
+                );
+                ui.weak("→");
+                ui.monospace(truncate_middle(&copy.output.display().to_string(), 44));
+                match &copy.status {
+                    CopyStatus::Running(fraction, current) => {
+                        progress(
+                            ui,
+                            150.0,
+                            *fraction,
+                            Some(&format!("{:.0}%", fraction * 100.0)),
+                        );
+                        ui.weak(truncate_middle(current, 40));
+                    }
+                    CopyStatus::Done => {
+                        ui.colored_label(egui::Color32::from_rgb(46, 125, 245), "Done");
+                    }
+                    CopyStatus::Error(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, truncate_middle(error, 50))
+                            .on_hover_text(error.as_str());
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
+        if !self.copies.is_empty() {
+            ui.separator();
+        }
+    }
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -382,6 +473,33 @@ impl eframe::App for App {
         egui::Panel::top("controls").show_inside(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("footer").show_inside(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!self.stopping, egui::Button::new("Copy Folder to WebP…"))
+                    .on_hover_text(
+                        "Pick a folder: photos become lossy WebP in a new 'compressed' subfolder; other files are copied 1:1",
+                    )
+                    .clicked()
+                {
+                    if let Some(folders) = rfd::FileDialog::new().pick_folders() {
+                        for folder in folders {
+                            self.submit_copy(folder);
+                        }
+                    }
+                }
+                let before = self.settings.workers;
+                ui.label("Threads");
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.workers)
+                        .range(0..=32)
+                        .speed(1),
+                )
+                .on_hover_text(
+                    "Workers for the WebP copy: 0 = all CPU cores (max 16). Raise it to keep a large folder busy.",
+                );
+                if self.settings.workers != before {
+                    self.save();
+                }
+                ui.separator();
                 ui.weak(format!("v{VERSION}"));
                 #[cfg(windows)]
                 if let Some(tag) = &self.available_update {
@@ -400,6 +518,7 @@ impl eframe::App for App {
             if !self.notice.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &self.notice);
             }
+            self.copy_panel(ui);
             self.table(ui);
         });
         if self.confirm_close {
@@ -455,6 +574,20 @@ fn crf_help(ui: &mut Ui) {
         "GPU mapping: NVENC/AMF cq ≈ CRF + 8, QSV/VA-API + 6, VideoToolbox q:v = 72 − CRF.",
     );
     ui.weak("Lower CRF = better quality, larger file. Use the 5 MB profile for a hard size target.");
+}
+
+fn truncate_middle(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let left = (max.saturating_sub(1) / 2).max(1);
+    let right = (max.saturating_sub(1) - left).max(1);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: String = chars[..left].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - right..].iter());
+    out
 }
 
 fn progress(ui: &mut Ui, width: f32, fraction: f32, caption: Option<&str>) {

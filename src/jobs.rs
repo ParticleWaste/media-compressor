@@ -28,14 +28,30 @@ pub enum Event {
     Cancelled(usize),
     ScanProblem(String),
     ScanDone,
+    CopyQueued {
+        id: usize,
+        input: PathBuf,
+        output: PathBuf,
+    },
+    CopyProgress {
+        id: usize,
+        fraction: f32,
+        current: PathBuf,
+    },
+    CopyFinished {
+        id: usize,
+        result: Result<String, String>,
+    },
 }
 
 type Post = Arc<dyn Fn(Event) + Send + Sync>;
 
-/// Scan-and-queue request, a manual "start this job now" request, or a clear.
+/// Scan-and-queue request, a manual "start this job now" request, a folder
+/// copy request, or a clear.
 enum Request {
     Submit(Vec<PathBuf>, Options, Arc<media::Cancellation>),
     Compress(usize, Arc<media::Cancellation>),
+    Copy(Vec<(PathBuf, PathBuf)>, Arc<media::Cancellation>, usize),
     ClearPending,
 }
 
@@ -77,6 +93,15 @@ impl Queue {
         let _ = self
             .requests
             .send(Request::Submit(inputs, options, self.cancellation.clone()));
+    }
+
+    /// Mirror each (root, output) folder pair in the background: photos become
+    /// lossy WebP, other files are copied 1:1. Cancelled by the same Stop that
+    /// cancels media jobs. `workers` is the thread count (0 = automatic).
+    pub fn copy_folders(&self, pairs: Vec<(PathBuf, PathBuf)>, workers: usize) {
+        let _ = self
+            .requests
+            .send(Request::Copy(pairs, self.cancellation.clone(), workers));
     }
 
     /// Start compression for one already queued job (manual mode).
@@ -283,6 +308,67 @@ fn coordinate(incoming: Receiver<Request>, post: Post, auto_start: bool) {
             }
             Request::ClearPending => {
                 pending.clear();
+            }
+            Request::Copy(pairs, cancellation, workers) => {
+                let post = post.clone();
+                let mut assigned = Vec::with_capacity(pairs.len());
+                for (root, output) in pairs {
+                    let copy_id = id;
+                    id += 1;
+                    post(Event::CopyQueued {
+                        id: copy_id,
+                        input: root.clone(),
+                        output: output.clone(),
+                    });
+                    assigned.push((copy_id, root, output));
+                }
+                let tools = tools.clone();
+                thread::spawn(move || {
+                    for (copy_id, root, output) in assigned {
+                        let result = crate::copy::folder_to_webp(
+                            &root,
+                            &output,
+                            &tools,
+                            &cancellation,
+                            workers,
+                            &|progress| {
+                                let fraction = if progress.total_bytes > 0 {
+                                    progress.done_bytes as f32 / progress.total_bytes as f32
+                                } else {
+                                    1.0
+                                };
+                                post(Event::CopyProgress {
+                                    id: copy_id,
+                                    fraction,
+                                    current: progress.current,
+                                });
+                            },
+                        );
+                        post(Event::CopyFinished {
+                            id: copy_id,
+                            result: result
+                                .map(|summary| {
+                                    if summary.failed == 0 {
+                                        format!(
+                                            "WebP copy: {} files ({} photos converted, {} copied)",
+                                            summary.files, summary.images, summary.copied
+                                        )
+                                    } else {
+                                        let first = summary
+                                            .errors
+                                            .first()
+                                            .map(String::as_str)
+                                            .unwrap_or("");
+                                        format!(
+                                            "WebP copy: {} of {} files failed; first error: {first}",
+                                            summary.failed, summary.files
+                                        )
+                                    }
+                                })
+                                .map_err(|error| format!("{error:#}")),
+                        });
+                    }
+                });
             }
         }
     }

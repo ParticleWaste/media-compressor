@@ -155,7 +155,7 @@ impl Row {
                     ui.visuals().extreme_bg_color
                 })
                 .stroke(egui::Stroke::new(
-                    1.0,
+                    1.0_f32,
                     if enabled {
                         egui::Color32::from_rgb(30, 90, 200)
                     } else {

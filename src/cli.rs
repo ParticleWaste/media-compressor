@@ -201,6 +201,8 @@ pub fn run(args: Vec<OsString>) -> u8 {
             }
             Event::ScanDone => done_scanning = true,
             Event::Update(..) => {}
+            // Folder copies are a GUI-only feature; the CLI never triggers them.
+            Event::CopyQueued { .. } | Event::CopyProgress { .. } | Event::CopyFinished { .. } => {}
         }
         if done_scanning && jobs.is_empty() {
             break;

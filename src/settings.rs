@@ -9,6 +9,8 @@ pub struct Settings {
     pub video_encoder: VideoEncoder,
     /// Quality for both CPU (x264 CRF) and hardware encoders.
     pub crf: u8,
+    /// Worker threads for the WebP folder copy. 0 = automatic (all cores, up to 16).
+    pub workers: usize,
     pub window_size: Option<[f32; 2]>,
 }
 
@@ -18,6 +20,7 @@ impl Default for Settings {
             video_profile: VideoProfile::Crf,
             video_encoder: VideoEncoder::Cpu,
             crf: 31,
+            workers: 0,
             window_size: None,
         }
     }
@@ -83,6 +86,7 @@ impl Settings {
                 VideoEncoder::Gpu
             };
             let crf = serde_json::from_value(value["crf"].clone()).unwrap_or(31);
+            let workers = serde_json::from_value(value["workers"].clone()).unwrap_or(0);
             let window_size = serde_json::from_value(value["window_size"].clone())
                 .ok()
                 .or_else(|| {
@@ -98,6 +102,7 @@ impl Settings {
                 video_profile,
                 video_encoder,
                 crf,
+                workers,
                 window_size,
             };
         }
